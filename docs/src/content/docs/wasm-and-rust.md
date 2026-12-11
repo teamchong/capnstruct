@@ -102,6 +102,27 @@ const _: () = {
 };
 ```
 
+#### Zero-Unsafe `*Reader<'a>` & `CapnBuilder` (`#![no_std]` + `#![forbid(unsafe_code)]`)
+
+When crossing untrusted or unaligned byte boundaries (WASI plugins, HTTP/RPC envelopes, variable-length strings/slices/unions), pass `{ builder: true, unsafeSlice: false, innerAllow: true }` (or `--builder --no-unsafe-slice --inner-allow`). The generated module uses zero `unsafe` blocks, zero Cargo dependencies, and includes an `O(1)` `str_dedup` hash table inside `CapnBuilder`:
+
+```rust
+let mut b = CapnBuilder::with_capacity(4096);
+let method = b.str_dedup("GET");       // deduplicated in O(1) across thousands of records
+let path   = b.str("/v1/deployments");
+let envelope: Vec<u8> = b.build_envelope_vec::<EndpointDoc, _>(|b| EndpointDoc {
+    id: 1,
+    method,
+    path,
+    ..Default::default()
+});
+
+// Safe validated decoding on any unaligned &[u8] slice
+let table = EndpointDoc::parse_envelope(&envelope)?;
+let doc   = EndpointDoc::reader(&envelope, &table)?;
+assert_eq!(doc.method()?, "GET");
+```
+
 ---
 
 ## 3. Go & TinyGo Zero-Copy Struct & WebAssembly Codegen (`toGoStruct` & CLI)

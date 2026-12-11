@@ -192,3 +192,44 @@ console.log(vRoot.nextSibling?.id); // 1
 const restored = vRoot.toObject();
 console.log(restored === restored.nextSibling); // true
 ```
+
+---
+
+## 5. Pure-TS Edge Storage, WebSockets & `produce()` (No WASM or `SharedArrayBuffer`)
+
+<div class="cs-pain-vs-solve">
+  <div class="cs-pain-box"><strong>The Bottleneck:</strong> Storing <code>10,000+</code> telemetry or session rows as JSON exceeds Durable Object SQLite <code>128 KiB</code> row limits, and <code>JSON.parse</code> eagerly UTF-8 decodes every string on every request even when <code>98%</code> of rows are filtered out.</div>
+  <div class="cs-solve-box"><strong>The capnstruct Fix:</strong> Store compact <code>Uint8Array</code> shards (<code>3-5x</code> smaller than JSON), wrap them in <code>O(1)</code> via <code>Schema.array(bytes)</code> (read-only by default), scan numeric columns in <code>0.135 ms</code> vs <code>4.03 ms</code>, and apply safe immutable updates via <code>produce()</code>.</div>
+</div>
+
+```ts
+import { defineStruct, defineUnion, produce, u32, u16, f64, str } from 'capnstruct';
+
+const Auth = defineUnion('Auth', { None: null, Bearer: str, RateLimit: u32 });
+const Endpoint = defineStruct('Endpoint', {
+  id: u32, status: u16, latencyMs: f64, method: str, path: str, auth: Auth,
+});
+
+// 1. Pack into a compact Uint8Array for KV / R2 / DO SQLite / WebSocket frames
+const blob: Uint8Array = Endpoint.pack([
+  { id: 1, status: 200, latencyMs: 11.4, method: 'GET', path: '/v1/items', auth: { tag: 'None' } },
+  { id: 2, status: 503, latencyMs: 340.2, method: 'POST', path: '/v1/deploy', auth: { tag: 'RateLimit', value: 100 } },
+]);
+
+// 2. O(1) read-only view: numeric scan skips UTF-8 decoding on non-matching rows
+const rows = Endpoint.array(blob);
+const cur = rows.cursor();
+for (let i = 0; i < rows.length; i++) {
+  cur.seek(i);
+  if (cur.status >= 500 && cur.latencyMs > 250) {
+    console.log(cur.method, cur.path); // POST /v1/deploy
+  }
+}
+
+// 3. Safe immutable copy-on-write update (patches fixed fields in place on a clone; blob stays untouched)
+const next = produce(rows, (draft) => {
+  draft[1].status = 200;
+  draft[1].latencyMs = 18.0;
+});
+const updatedBlob: Uint8Array = next.bytes;
+```

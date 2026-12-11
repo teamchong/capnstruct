@@ -396,8 +396,8 @@
           <span>Strips dead tail bytes in a single pass and rebinds the view in-place before sending over WebSocket / RPC.</span>
         </div>
       </div>
-        <pre class="cs-qs-code" id="cs-mutator-code"><code><span class="cs-kw">const</span> User  = <span class="cs-fn">struct</span>(<span class="cs-str">'User'</span>, &#123; id: u32, name: str, scores: <span class="cs-fn">slice</span>(u32) &#125;); <span class="cs-cm">// 20B #[repr(C)] stride + variable tail arena</span>
-<span class="cs-kw">const</span> users = User.<span class="cs-fn">from</span>([&#123; id: 1, name: <span class="cs-str">'Ada Lovelace'</span>, scores: [10, 20, 30] &#125;, &#123; id: 2, name: <span class="cs-str">'Alan Turing'</span>, scores: [40, 50] &#125;]);
+    <pre class="cs-qs-code" id="cs-mutator-code"><code><span class="cs-kw">const</span> User = <span class="cs-fn">struct</span>(<span class="cs-str">'User'</span>, &#123; id: u32, name: str, scores: <span class="cs-fn">slice</span>(u32) &#125;); <span class="cs-cm">// 24B #[repr(C)] stride + variable tail arena</span>
+    <span class="cs-kw">const</span> users = User.<span class="cs-fn">mutArray</span>(User.<span class="cs-fn">pack</span>([&#123; id: 1, name: <span class="cs-str">'Ada Lovelace'</span>, scores: [10, 20, 30] &#125;, &#123; id: 2, name: <span class="cs-str">'Alan Turing'</span>, scores: [40, 50] &#125;]));
 <span id="cs-mut-code-line" class="cs-live-var">users.at(0).name = 'Ada';</span> <span class="cs-cm" id="cs-mut-code-comment">// &rarr; click any button below or edit a row input to execute live on the binary buffer</span></code></pre>
         <div class="cs-actions">
           <button id="cs-btn-shorter" class="cs-btn">1. Overwrite Row #1 Shorter (0 Allocs)</button>
@@ -690,8 +690,20 @@
   }
   .cs-split {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr));
     gap: 1rem;
+  }
+  .cs-col {
+    min-width: 0;
+  }
+  @media (max-width: 480px) {
+    .cs-panel {
+      padding: 0.85rem;
+    }
+    .cs-bar-row {
+      grid-template-columns: 96px 1fr 58px;
+      font-size: 0.7rem;
+    }
   }
   .cs-col-label {
     font-size: 0.78rem;
@@ -1488,7 +1500,7 @@
     simPlainRows[i].nextRelay = simPlainRows[base + ((i + 1) % SIM_CLUSTER)];
   }
   const simCapnBytes = RadarNode.pack(simPlainRows.slice(0, 512));
-  const simCapnView = RadarNode.from(simCapnBytes);
+  const simCapnView = RadarNode.mutArray(simCapnBytes);
   const FLIGHT_STRIDE = simCapnView.stride;
 
   // Copy button for npm install
@@ -1834,7 +1846,7 @@
       const node = meshNodes[m];
       ctx.fillStyle = '#ffffff';
       ctx.fillRect(node.px - 2.2, node.py - 2.2, 4.4, 4.4);
-      const cs = simPlainRows[node.idx].callsign;
+      const cs = simPlainRows[node.idx].callsign ?? '';
       const altK = Math.round(simAlt[node.idx] / 1000);
       const label = m === 0 ? `${cs}·${altK}k` : cs;
       const tw = ctx.measureText(label).width + 6;
@@ -2066,7 +2078,7 @@
       const wp0 = simCapnView.at(r0).waypoints.at(0);
       wp0.lat = 24.5 + (1 - simFlatY[r0]) * 24.5;
       wp0.lon = -(124.8 - simFlatX[r0] * 54.0);
-      let ringCur = simCapnView.at(r0);
+      let ringCur: typeof RadarNode.$mutView | null = simCapnView.at(r0);
       for (let step = 0; step < 6 && ringCur !== null; step++) {
         ringCur = ringCur.nextRelay;
       }
@@ -2434,10 +2446,10 @@
       for (let it = 0; it < ITERS4; it++) {
         const cloned = structuredClone(jsRing);
         for (let c = 0; c < N_RING; c += RING_CLUSTER) {
-          let cur = cloned[c];
-          for (let j = 0; j < RING_CLUSTER; j++) {
-            sink += cur.weight;
-            cur = cur.next;
+          let cur: (typeof jsRing)[number] | null | undefined = cloned[c];
+          for (let j = 0; j < RING_CLUSTER && cur; j++) {
+            sink += cur.weight ?? 0;
+            cur = cur.next as (typeof jsRing)[number] | null | undefined;
           }
         }
       }
@@ -2445,10 +2457,10 @@
       const t4C0 = performance.now();
       for (let it = 0; it < ITERS4; it++) {
         const view = RingNode.array(capnRingBytes);
-        let cur = view.cursor(0);
+        const cur0 = view.cursor(0);
         for (let c = 0; c < N_RING; c += RING_CLUSTER) {
-          cur = view.seek(c);
-          for (let j = 0; j < RING_CLUSTER; j++) {
+          let cur: typeof RingNode.$view | null = cur0.seek(c);
+          for (let j = 0; j < RING_CLUSTER && cur; j++) {
             sink += cur.weight;
             cur = cur.next;
           }

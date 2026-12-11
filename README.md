@@ -1,13 +1,13 @@
 # <img src="docs/public/icon.svg" width="32" height="32" align="top" alt="capnstruct icon" /> capnstruct
 
-**Zero-Copy `#[repr(C)]` Structs for Web Workers, `SharedArrayBuffer` & WebAssembly** — the missing shared-memory struct layer between TypeScript, Web Workers, and Rust/Go WASM.
+**Zero-Copy Binary & `#[repr(C)]` Structs for TypeScript, Edge Storage, Web Workers & WebAssembly** -- optimized for the JS/TS + Edge + Rust/Go WASM stack: plain TypeScript schemas (`0` C++ IDL compilers) that pack and read `Uint8Array` blobs in pure TS (Cloudflare DO SQLite / R2 / KV, WebSockets, IndexedDB/OPFS), share across Web Workers (`SharedArrayBuffer`), and map 1:1 to C / Rust `#[repr(C)]` memory in WASM.
 
 [![npm version](https://img.shields.io/npm/v/capnstruct?color=cb3837&style=flat-square)](https://www.npmjs.com/package/capnstruct)
 [![Live Playground & Docs](https://img.shields.io/badge/Live_Playground-capnstruct.teamchong.net-3b82f6?style=flat-square)](https://capnstruct.teamchong.net)
-[![Core Bundle](https://img.shields.io/badge/Core_Gzip-11.7_KiB-10b981?style=flat-square)](https://capnstruct.teamchong.net/why-capnstruct/)
+[![Core Bundle](https://img.shields.io/badge/Core_Gzip-12.0_KiB-10b981?style=flat-square)](https://capnstruct.teamchong.net/why-capnstruct/)
 [![Targets](https://img.shields.io/badge/Targets-TS_%7C_Rust_%23%5Brepr(C)%5D_%7C_Go_%26_TinyGo_WASM-f59e0b?style=flat-square)](https://capnstruct.teamchong.net/wasm-and-rust/)
 
-**[Live Interactive Playground &rarr; capnstruct.teamchong.net](https://capnstruct.teamchong.net)** &middot; **[MP4 Video (`docs/public/demo.mp4`)](docs/public/demo.mp4)**
+**[Live Interactive Playground &rarr; capnstruct.teamchong.net](https://capnstruct.teamchong.net)** &middot; **[vs. FlatBuffers, Cap'n Proto &amp; Arrow Benchmarks](https://capnstruct.teamchong.net/vs-flatbuffers-capnproto/)** &middot; **[MP4 Video (`docs/public/demo.mp4`)](docs/public/demo.mp4)**
 
 [![Live Side-by-Side Comparison: Worker postMessage (structuredClone) vs Rust -O3 WASM (serde-wasm-bindgen FFI) vs capnstruct #[repr(C)] (Shared / WasmArena)](docs/public/demo.gif)](https://capnstruct.teamchong.net)
 
@@ -33,7 +33,7 @@ Every team that moves heavy work off the main thread into a **Web Worker** or **
    - **`wasm-bindgen` / `serde-wasm-bindgen`**: Copies and UTF-8 decodes every string, array, and struct across WASM linear memory (**23 ms FFI overhead** for a **3.7 ms** Rust scan).
    - **`worker.postMessage(data)`**: `structuredClone` deep-walks every object and nested array, freezing both threads, triggering V8 GC pauses, and throwing on cyclic graphs (`JSON.stringify`).
    - **Raw `SharedArrayBuffer` / `Float32Array` / `DataView`**: Zero-copy, but as soon as your data has strings, variable-length arrays (`slice(Waypoint)`), or graph pointers (`ref('Flight')`), you are stuck maintaining brittle `DataView.getFloat64(ptr + 16, true)` byte-offset math by hand.
-   - **FlatBuffers / Cap'n Proto / Arrow**: Require external C++ schema compilers (`flatc`), don't map 1:1 to native `#[repr(C)]` structs in `WebAssembly.Memory`, and are **immutable** (updating 1 string or array forces a full buffer rebuild).
+   - **FlatBuffers / Cap'n Proto / Arrow**: Built for 10-language C++/Java RPC or columnar analytics -- requiring external C++ compilers (`flatc`, `capnp`), `26x` slower JS walks (`capnp-es`), or immutable strings (`flatbuffers`) that cannot map to `#[repr(C)]` structs in `WebAssembly.Memory` ([see 10k-row benchmarks](https://capnstruct.teamchong.net/vs-flatbuffers-capnproto/)).
 
 ---
 
@@ -43,7 +43,7 @@ Every team that moves heavy work off the main thread into a **Web Worker** or **
 | :--- | :--- | :--- |
 | **1. Rust / Go / TinyGo WASM in Browsers & Workers** *(WebGL/WebGPU, Physics, Audio DSP, Spatial/Geo Engines)* | Either serialize JSON across WASM FFI (`serde-wasm-bindgen`), or hand-write `DataView` offsets in JS that silently break whenever a Rust struct changes. | Define schema once in TS + auto-generate `#[repr(C)]` Rust / Go structs (`toRustReprC()` / `toGoStruct()`). `Schema.inWasm(wasmExports, rows)` writes directly into `WebAssembly.Memory` and returns `{ view, ptr, len }` with **0 FFI copies** and **0 `wasm-bindgen` overhead**. |
 | **2. Zero-Copy Web Worker &harr; Main Thread State** *(Canvas / 60&ndash;120 FPS UIs, Multiplayer / Realtime Sim)* | `postMessage` cloning arrays of objects every frame (GC stutter), or flattening everything into unreadable `Float32Array` index math (`buf[i * 12 + 4]`). | `Schema.shared(rowsOrCount)` allocates structs inside a `SharedArrayBuffer`. The Worker (or WASM inside the Worker) mutates structs, strings, variable-length slices, and cyclic pointers **in place**; the UI thread reads them on `requestAnimationFrame` with **0 ms copy and 0 GC**. |
-| **3. Binary Streaming & Local Compute Archives** *(OPFS, IndexedDB, HTTP Range Shards, WebSockets, SQLite Blobs)* | Fetching JSON/Protobuf and parsing thousands of objects on page load, eagerly decoding UTF-8 strings even on rows that get filtered out. | `Schema.from(bytes)` wraps fetched `.bin` shards, `DecompressionStream` chunks, or WebSocket frames in **`O(1)`** — scanning numeric fields at C-stride speed (`O(log N)` `.rangeBy()`) and decoding strings/slices **only on rows that match your query**. |
+| **3. Pure-TS Edge Storage, WebSockets & Local Archives** *(Cloudflare DO SQLite `128 KiB` Blobs, R2/KV, WebSockets, OPFS, IndexedDB -- no WASM or `SharedArrayBuffer` needed)* | Fetching JSON/Protobuf and parsing thousands of objects on every request, eagerly decoding UTF-8 strings even on rows that get filtered out. | `Schema.array(bytes)` wraps any `Uint8Array` shard or WebSocket frame in **O(1)** (`3-5x` smaller than JSON), scanning numeric fields at C-stride speed (`0.135 ms` vs `4.03 ms` `JSON.parse`) and decoding UTF-8 strings **only on matching rows**. |
 
 ### When *Not* to Use `capnstruct`
 
@@ -171,5 +171,5 @@ Use `Schema.packEnvelope(row)` / `Schema.viewEnvelope(bytes)` in JS and `CapnBui
 
 | Entrypoint | Minified | Minified + Gzip |
 | :-- | :-- | :-- |
-| `capnstruct` (Full Runtime + `produce()` + `CS01` Envelope Evolution + `StructArrayView` + `UnionArrayView` + `defineUnion` + `optStr` + `ref` + `slice` + `WasmArena` + `inWasm`) | 49.0 KB | **~16.6 KiB** (**11.7 KiB** Core without `produce`/`WasmArena`) |
-| `capnstruct/codegen` (Safe `#![forbid(unsafe_code)]` Rust Readers + `#[repr(C)]` / `#[repr(C, u8)]` + `CapnBuilder` + Go/TinyGo Codegen) | 71.7 KB | **~19.7 KiB** |
+| `capnstruct` (Full Runtime + `produce()` + `CS01` Envelope Evolution + `StructArrayView` + `UnionArrayView` + `defineUnion` + `optStr` + `ref` + `slice` + `WasmArena` + `inWasm`) | 49.6 KiB | **~17.0 KiB** (**12.0 KiB** Core without `produce`/`WasmArena`) |
+| `capnstruct/codegen` (Safe `#![forbid(unsafe_code)]` Rust Readers + `#[repr(C)]` / `#[repr(C, u8)]` + `CapnBuilder` + Go/TinyGo Codegen) | 71.4 KiB | **~20.0 KiB** |

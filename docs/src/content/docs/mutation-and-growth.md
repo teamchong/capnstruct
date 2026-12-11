@@ -41,7 +41,7 @@ console.log(next.readonly);   // true
 
 ## 2. Explicit In-Place Mutation (`mutView` / `mutArray`)
 
-Unlike Apache Arrow, FlatBuffers, or Cap'n Proto (where binary buffers are strictly read-only and cannot shrink/grow variable-length strings or slices in place), `capnstruct` also supports **explicit zero-copy in-place mutation** via `mutView()`, `mutArray()`, `create()`, `alloc()`, `shared()`, `inWasm()`, and `from()` (`view.readonly === false`):
+Unlike Apache Arrow, FlatBuffers, or Cap'n Proto (where binary buffers are strictly read-only or leak arena bytes on string overwrites), `capnstruct` also supports **explicit zero-copy in-place mutation** via `mutView()`, `mutArray()`, `create()`, `alloc()`, `shared()`, `inWasm()`, and `from(rows)` (`view.readonly === false`; note that `from(uint8Array)` delegates to `array()` and returns a read-only `StructArrayView`):
 
 ```ts
 import { defineStruct, u32, str, slice, pack } from 'capnstruct';
@@ -91,13 +91,13 @@ const tightWireBytes: Uint8Array = users.compact();
 console.log(users.compactionRatio); // 0
 ```
 
-Both `StructView` and `StructArrayView` inherit `.compactionRatio` and `.compact()`. Accessing `.bytes` on any view with dead or dirty tail bytes **automatically compacts** the buffer so you always send a clean `Uint8Array` over the network.
+All views expose `.compactionRatio` (`0` on read-only views), while mutable `MutStructView` and `MutStructArrayView` expose `.compact()`. Accessing `.bytes` on a mutable view with dead or dirty tail bytes **automatically compacts** the buffer so you always send a clean `Uint8Array` over the network.
 
 ---
 
 ## 4. Growable `MutStructArrayView` (`.push()`, `.pop()`, `.alloc()`)
 
-You don't need to build a giant JS array before calling `pack()`. Start with `StructDef.alloc(0)` (or any `MutStructArrayView` from `mutArray`, `shared`, `from`, or `inWasm`) and `.push()` / `.pop()` rows directly on the binary view:
+You don't need to build a giant JS array before calling `pack()`. Start with `StructDef.alloc(0)` (or any `MutStructArrayView` from `mutArray`, `shared`, `from(rows)`, or `inWasm`) and `.push()` / `.pop()` rows directly on the binary view:
 
 ```ts
 import { defineStruct, u32, f64, str } from 'capnstruct';

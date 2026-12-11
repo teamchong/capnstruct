@@ -316,7 +316,7 @@ describe('capnstruct', () => {
       label: str,
     });
 
-    it('supports object spread, destructuring, Object.keys, toObject, and JSON.stringify', () => {
+    it('supports destructuring, for..in, toObject, and JSON.stringify with zero own properties', () => {
       const bytes = pack(Point, [
         { id: 10, x: 1.5, y: -2.5, label: 'alpha' },
         { id: 20, x: 3.5, y: -4.5, label: 'beta' },
@@ -324,16 +324,18 @@ describe('capnstruct', () => {
       const arr = Point.array(bytes);
       const row = arr.at(0);
 
-      // Object.keys only lists schema fields, no internal properties
-      expect(Object.keys(row)).toEqual(['id', 'x', 'y', 'label']);
+      // Schema fields live on the per-schema prototype (zero per-instance own properties)
+      expect(Object.getOwnPropertyNames(row)).toEqual([]);
+      const protoKeys: string[] = [];
+      for (const k in row) protoKeys.push(k);
+      expect(protoKeys).toEqual(['id', 'x', 'y', 'label']);
 
       // Destructuring
       const { id, x, y, label } = row;
       expect({ id, x, y, label }).toEqual({ id: 10, x: 1.5, y: -2.5, label: 'alpha' });
 
-      // Object spread
-      expect({ ...row }).toEqual({ id: 10, x: 1.5, y: -2.5, label: 'alpha' });
-
+      // Materialization via toObject()
+      expect(row.toObject()).toEqual({ id: 10, x: 1.5, y: -2.5, label: 'alpha' });
       // JSON.stringify on single row and entire array
       expect(JSON.parse(JSON.stringify(row))).toEqual({ id: 10, x: 1.5, y: -2.5, label: 'alpha' });
       expect(JSON.parse(JSON.stringify(arr))).toEqual([
@@ -3019,9 +3021,9 @@ export const Item = defineStruct('Item', { id: u32, label: optStr });
     expect(rows.at(2).target?.label).toBe(longAscii);
     expect(rows.at(3).target?.label).toBe(longUtf8);
     expect(rows.at(4).target).toBeNull();
-    // MemView internals are ES private fields: zero internal own property names on StructView
-    expect(Object.getOwnPropertyNames(rows.at(0))).toEqual(['id', 'target']);
-    expect(Object.keys(rows.at(0))).toEqual(['id', 'target']);
+    // MemView internals are ES private fields and schema accessors live on the per-schema prototype
+    expect(Object.getOwnPropertyNames(rows.at(0))).toEqual([]);
+    expect(Object.keys(Object.getPrototypeOf(rows.at(0)))).toEqual(['id', 'target']);
   });
   });
   describe('v0.5 Safe Rust Reader (#![forbid(unsafe_code)]) & Self-Describing CS01 Schema Evolution', () => {
@@ -4533,6 +4535,171 @@ fn main() {
         expect(edited.at(0).a).toBe(123456);
         expect(edited.at(strings.length - 1).s).toBe(strings[strings.length - 1]);
       }
+    });
+  });
+
+  describe('v0.7.0 TurboFan Fast Paths: Per-Schema Prototype Getters, Static Read-Only Views, Detach-Aware WASM Rebind, Custom Iterators, & Columns', () => {
+    it('preserves prototype field enumeration, destructuring, toObject, JSON, read-only guards, and push reallocation across static/mutable views', () => {
+      const Item = defineStruct('ItemFast', {
+        id: u32,
+        delta: i32,
+        flag: bool,
+        tag: u8,
+        weight: f32,
+        score: f64,
+        optId: nullable(u32, 0xffffffff),
+        label: str,
+      });
+
+      const packed = Item.pack([
+        { id: 10, delta: -4, flag: true, tag: 7, weight: 1.5, score: 42.25, optId: 99, label: 'alpha' },
+        { id: 20, delta: 8, flag: false, tag: 2, weight: -2.25, score: -3.5, optId: null, label: 'beta' },
+      ]);
+
+      const roArr = Item.array(packed);
+      const ro0 = roArr.at(0);
+      expect(Object.getOwnPropertyNames(ro0)).toEqual([]);
+      expect(Object.keys(Object.getPrototypeOf(ro0))).toEqual(['id', 'delta', 'flag', 'tag', 'weight', 'score', 'optId', 'label']);
+      expect(ro0.toObject()).toEqual({
+        id: 10,
+        delta: -4,
+        flag: true,
+        tag: 7,
+        weight: 1.5,
+        score: 42.25,
+        optId: 99,
+        label: 'alpha',
+      });
+      const { id, delta, flag, tag, weight, score, optId, label } = ro0;
+      expect({ id, delta, flag, tag, weight, score, optId, label }).toEqual(ro0.toObject());
+      expect(JSON.parse(JSON.stringify(ro0))).toEqual({
+        id: 10,
+        delta: -4,
+        flag: true,
+        tag: 7,
+        weight: 1.5,
+        score: 42.25,
+        optId: 99,
+        label: 'alpha',
+      });
+      expect(() => {
+        (ro0 as unknown as { id: number }).id = 999;
+      }).toThrow();
+
+      // Mutable array retains live rebinding after push() buffer reallocation
+      const mutArr = Item.alloc(2);
+      mutArr.at(0).set({ id: 1, delta: -1, flag: true, tag: 3, weight: 0.5, score: 1.25, optId: 5, label: 'one' });
+      mutArr.at(1).set({ id: 2, delta: -2, flag: false, tag: 4, weight: 1.5, score: 2.25, optId: null, label: 'two' });
+      const held0 = mutArr.at(0);
+      for (let i = 0; i < 32; i++) {
+        mutArr.push({ id: 100 + i, delta: i, flag: i % 2 === 0, tag: i & 255, weight: i, score: i * 1.5, optId: i, label: `row-${i}` });
+      }
+      expect(held0.id).toBe(1);
+      expect(held0.label).toBe('one');
+      held0.id = 777;
+      expect(mutArr.at(0).id).toBe(777);
+      expect(mutArr.at(33).label).toBe('row-31');
+    });
+
+    it('handles StructArrayIter and UnionArrayIter for empty, multi, early-break, and flyweight:false iteration', () => {
+      const Pt = defineStruct('IterPt', { x: f64, y: f32, id: u32 });
+      const empty = Pt.array(Pt.pack([]));
+      const seenEmpty: number[] = [];
+      for (const r of empty) seenEmpty.push(r.id);
+      expect(seenEmpty).toEqual([]);
+
+      const arr = Pt.array(Pt.pack([
+        { x: 1.5, y: 2.5, id: 10 },
+        { x: 3.5, y: 4.5, id: 20 },
+        { x: 5.5, y: 6.5, id: 30 },
+      ]));
+      const ids: number[] = [];
+      for (const r of arr) ids.push(r.id);
+      expect(ids).toEqual([10, 20, 30]);
+
+      // Early break and fresh second pass
+      let stopped = 0;
+      for (const r of arr) {
+        stopped = r.id;
+        if (r.id === 20) break;
+      }
+      expect(stopped).toBe(20);
+      expect([...arr.values({ flyweight: false })].map((r) => r.x)).toEqual([1.5, 3.5, 5.5]);
+
+      // IteratorResult.done stays false on earlier step when exhausted
+      const it = arr[Symbol.iterator]();
+      const r1 = it.next();
+      expect(r1.done).toBe(false);
+      expect(it.next().done).toBe(false);
+      expect(it.next().done).toBe(false);
+      const rEnd = it.next();
+      expect(rEnd.done).toBe(true);
+      expect(r1.done).toBe(false);
+
+      // UnionArrayIter
+      const Event = defineUnion('IterEvent', {
+        ping: null,
+        count: u32,
+      });
+      const EvWrap = defineStruct('IterEvWrap', { events: slice(Event) });
+      const wrap = EvWrap.array(EvWrap.pack([{ events: [{ tag: 'ping' }, { tag: 'count', value: 42 }] }])).at(0);
+      const evTags: string[] = [];
+      for (const ev of wrap.events) evTags.push(ev.tag);
+      expect(evTags).toEqual(['ping', 'count']);
+    });
+
+    it('extracts f64, f32, u32, and i32 columns accurately on both strided and contiguous layouts', () => {
+      const Row = defineStruct('ColFast', { a: f64, b: f32, c: u32, d: i32 });
+      const data = Array.from({ length: 16 }, (_, i) => ({
+        a: i * 1.25 - 5.5,
+        b: i * 0.5 - 2.0,
+        c: 0x80000000 + i,
+        d: -1000 + i * 7,
+      }));
+      const arr = Row.array(Row.pack(data));
+      expect(Array.from(arr.column('a'))).toEqual(data.map((r) => r.a));
+      expect(Array.from(arr.column('b'))).toEqual(data.map((r) => r.b));
+      expect(Array.from(arr.column('c'))).toEqual(data.map((r) => r.c));
+      expect(Array.from(arr.column('d'))).toEqual(data.map((r) => r.d));
+
+      // Single-field contiguous zero-copy column path
+      const Scalar = defineStruct('ColScalar', { v: f64 });
+      const sArr = Scalar.array(Scalar.pack([{ v: 10.5 }, { v: 20.5 }, { v: 30.5 }]));
+      const col = sArr.column('v');
+      expect(col.buffer).toBe(sArr.bytes.buffer);
+      expect(Array.from(col)).toEqual([10.5, 20.5, 30.5]);
+    });
+
+    it('transparently rebinds across non-shared and shared WebAssembly.Memory.grow()', () => {
+      const Rec = defineStruct('WasmGrowRec', { id: u32, score: f64, label: str });
+
+      // Non-shared WebAssembly.Memory (ArrayBuffer detaches on grow)
+      const mem = new WebAssembly.Memory({ initial: 1, maximum: 4 });
+      const arena = new WasmArena(mem, 64);
+      const arr = arena.alloc(Rec, 2);
+      arr.at(0).set({ id: 11, score: 3.5, label: 'before-grow' });
+      arr.at(1).set({ id: 22, score: 7.25, label: 'second' });
+      const v0 = arr.at(0);
+      const directView = Rec.view(mem, arr.byteOffset);
+
+      mem.grow(1);
+      expect(v0.id).toBe(11);
+      expect(v0.score).toBe(3.5);
+      expect(v0.label).toBe('before-grow');
+      expect(directView.id).toBe(11);
+      expect(directView.score).toBe(3.5);
+      expect(arr.at(1).label).toBe('second');
+
+      // Shared WebAssembly.Memory (SharedArrayBuffer grows without detaching)
+      const sharedMem = new WebAssembly.Memory({ initial: 1, maximum: 4, shared: true });
+      const sharedArena = new WasmArena(sharedMem, 64);
+      const sArr = sharedArena.alloc(Rec, 2);
+      sArr.at(0).set({ id: 33, score: 9.75, label: 'shared-before' });
+      const sv0 = sArr.at(0);
+      sharedMem.grow(1);
+      expect(sv0.id).toBe(33);
+      expect(sv0.score).toBe(9.75);
+      expect(sv0.label).toBe('shared-before');
     });
   });
 });

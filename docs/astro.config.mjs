@@ -13,7 +13,6 @@ export default defineConfig({
   integrations: [
     starlight({
       title: 'capnstruct',
-      tableOfContents: false,
       favicon: '/favicon.svg',
       logo: {
         src: './src/assets/logo.svg',
@@ -26,7 +25,7 @@ export default defineConfig({
         },
       ],
       tagline:
-        'Zero-Copy #[repr(C)] Structs for Web Workers, SharedArrayBuffer & WebAssembly — the missing shared-memory struct layer between JS, Workers, and Rust/Go WASM',
+        'Zero-copy binary & #[repr(C)] structs from plain TypeScript schemas for Edge/SQLite/WebSocket buffers, Web Workers, and Rust/Go WebAssembly',
       social: [
         {
           icon: 'github',
@@ -43,6 +42,7 @@ export default defineConfig({
             { label: 'Getting Started', link: '/getting-started/' },
             { label: 'Use Cases & Recipes', link: '/pain-points/' },
             { label: 'Design & Tradeoffs', link: '/why-capnstruct/' },
+            { label: "vs. FlatBuffers, Cap'n Proto & Arrow", link: '/vs-flatbuffers-capnproto/' },
           ],
         },
         {

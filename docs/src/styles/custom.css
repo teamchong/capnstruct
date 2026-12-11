@@ -46,14 +46,16 @@
 
 /* Clean, scannable tables across all docs pages */
 .sl-markdown-content table {
-  display: table;
-  width: 100%;
+  display: block;
+  width: max-content;
+  max-width: 100%;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
   border-collapse: collapse;
-  font-size: 0.84rem;
+  font-size: 0.83rem;
   margin: 1rem 0 1.5rem;
   border: 1px solid var(--sl-color-hairline);
   border-radius: 0.5rem;
-  overflow: hidden;
 }
 
 .sl-markdown-content th {
@@ -63,7 +65,6 @@
   text-align: left;
   padding: 0.55rem 0.75rem;
   border-bottom: 1px solid var(--sl-color-hairline);
-  white-space: nowrap;
 }
 
 .sl-markdown-content td {
@@ -110,4 +111,12 @@
 
 .cs-solve-box strong {
   color: #34d399;
+}
+
+:root[data-theme='light'] .cs-pain-box strong {
+  color: #b91c1c;
+}
+
+:root[data-theme='light'] .cs-solve-box strong {
+  color: #047857;
 }

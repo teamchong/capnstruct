@@ -192,8 +192,6 @@ export interface StructDefLike<F extends FieldRecord = FieldRecord> {
   /** @internal */
   readonly _K: readonly string[];
   /** @internal */
-  readonly _G: readonly PropertyDescriptor[];
-  /** @internal */
   readonly _h: number;
 }
 export interface UnknownVariant {
@@ -767,12 +765,18 @@ interface _BufLike {
   utf8Slice?(start: number, end: number): string;
   toString(encoding: string, start: number, end: number): string;
 }
-const _LE = new Uint8Array(new Uint32Array([1]).buffer)[0] === 1;
+const _rawBuf: unknown = 'Buffer' in globalThis ? Reflect.get(globalThis, 'Buffer') : undefined;
 const _BufCtor: { from(buf: ArrayBufferLike, byteOffset: number, byteLength: number): _BufLike; prototype?: _BufLike } | undefined =
-  typeof (globalThis as any).Buffer?.from === 'function' ? (globalThis as any).Buffer : undefined;
+  typeof _rawBuf === 'function' && 'from' in _rawBuf && typeof _rawBuf.from === 'function'
+    ? (_rawBuf as { from(buf: ArrayBufferLike, byteOffset: number, byteLength: number): _BufLike; prototype?: _BufLike })
+    : undefined;
 const _hasUtf8Slice = Boolean(_BufCtor?.prototype?.utf8Slice);
-function _mkU32(d: DataView): Uint32Array | null {
-  return _LE && (d.byteOffset & 3) === 0 ? new Uint32Array(d.buffer, d.byteOffset, d.byteLength >>> 2) : null;
+const _SAB = typeof SharedArrayBuffer !== 'undefined' ? SharedArrayBuffer : null;
+// Non-shared WebAssembly.Memory detaches its ArrayBuffer on memory.grow(), turning u8.byteLength to 0.
+function _isDetWasm(m: WasmMemoryLike | WasmArena | null | undefined, d: DataView | undefined): boolean {
+  if (!m || !d) return false;
+  const mem = 'memory' in m ? m.memory : m;
+  return typeof WebAssembly !== 'undefined' && mem instanceof WebAssembly.Memory && (!_SAB || !(d.buffer instanceof _SAB));
 }
 function _mkNb(d: DataView): _BufLike | null {
   return _BufCtor ? _BufCtor.from(d.buffer, d.byteOffset, d.byteLength) : null;
@@ -1268,11 +1272,13 @@ function readVal(v: InternalStructView, desc: FieldDesc, off: number, plain: boo
   }
       const ws = v._e?.get(desc._h)?.sz ?? (desc === v.def ? v._ws : desc.size);
       if (!plain) {
-        const nv = new StructViewBase(desc, d, v._b, off, v._m, ws);
-        nv._a = v;
-        nv._e = v._e ?? null;
-        nv._ro = v._ro ?? true;
-        return nv;
+      if (v instanceof MemView) return (desc as StructDef<FieldRecord>)._mk(d, v._u(), v._b, off, ws, v, v._root(), v._e ?? null);
+      const sd = desc as StructDef<FieldRecord>,
+        nv = new (((v._ro ?? true) && !v._m ? sd._Vs : sd._V) ?? StructViewBase)(desc, d, v._b, off, v._m, ws);
+      nv._a = v;
+      nv._e = v._e ?? null;
+      nv._ro = v._ro ?? true;
+      return nv;
       }
       let sm = ws > 0 ? _rSeen?.get(desc) : undefined;
       const prev = sm?.get(off);
@@ -1429,7 +1435,6 @@ class MemView<F extends FieldRecord = FieldRecord, D = StructDefLike<F>> {
   #bl!: number;
   #d!: DataView;
   #u!: Uint8Array;
-  #u32: Uint32Array | null = null;
   #nb: _BufLike | null = null;
   #b!: number;
   #o!: number;
@@ -1440,16 +1445,17 @@ class MemView<F extends FieldRecord = FieldRecord, D = StructDefLike<F>> {
   #ro = true;
   #env = false;
   #a: InternalStructView | undefined;
-  #r: MemView<any, any> | undefined;
+  #r: MemView<FieldRecord, unknown> | undefined;
   #e: WireEnv | null = null;
   #m!: WasmMemoryLike | WasmArena | null;
+  #w = false;
   get def(): D { return this.#def; }
   get byteLength(): number { return this.#bl; }
   /** True when this view is read-only (`view()`, `viewEnvelope()`, `array()`, `produce()`). */
   get readonly(): boolean { return this.#ro; }
   /** @internal */ set _bl(v: number) { this.#bl = v; }
   /** @internal */ get _d(): DataView { return this.#d; }
-  /** @internal */ set _d(v: DataView) { this.#d = v; this.#u = u8s(v); this.#u32 = _mkU32(v); this.#nb = _mkNb(v); }
+  /** @internal */ set _d(v: DataView) { this.#d = v; this.#u = u8s(v); this.#nb = _mkNb(v); this.#w = _isDetWasm(this.#m, v); }
   /** @internal */ get _b(): number { return this.#b; }
   /** @internal */ get _o(): number { return this.#o; }
   /** @internal */ set _o(v: number) { this.#o = v; }
@@ -1474,7 +1480,7 @@ class MemView<F extends FieldRecord = FieldRecord, D = StructDefLike<F>> {
   /** @internal */ get _e(): WireEnv | null { return this.#e; }
   /** @internal */ set _e(v: WireEnv | null) { this.#e = v; }
   /** @internal */ get _m(): WasmMemoryLike | WasmArena | null { return this.#m; }
-  /** @internal */ set _m(v: WasmMemoryLike | WasmArena | null) { this.#m = v; }
+  /** @internal */ set _m(v: WasmMemoryLike | WasmArena | null) { this.#m = v; this.#w = _isDetWasm(v, this.#d); }
   /** @internal */
   _init(def: D, bl: number, ws: number, d: DataView, b: number, o: number, m: WasmMemoryLike | WasmArena | null): void {
     this.#def = def;
@@ -1492,11 +1498,11 @@ class MemView<F extends FieldRecord = FieldRecord, D = StructDefLike<F>> {
     this.#ws = ws;
     this.#d = d;
     this.#u = u;
-    this.#u32 = root.#u32;
     this.#nb = root.#nb;
     this.#b = b;
     this.#o = o;
     this.#m = parent.#m;
+    this.#w = root.#w;
     this.#a = parent as unknown as InternalStructView;
     this.#r = root;
     this.#e = env;
@@ -1507,24 +1513,24 @@ class MemView<F extends FieldRecord = FieldRecord, D = StructDefLike<F>> {
   _set(d: DataView, b: number, o: number, m: WasmMemoryLike | WasmArena | null): this {
     this.#d = d;
     this.#u = u8s(d);
-    this.#u32 = _mkU32(d);
     this.#nb = _mkNb(d);
     this.#b = b;
     this.#o = o;
     this.#m = m;
+    this.#w = _isDetWasm(m, d);
     return this;
   }
   /** @internal */
   _rebind(p: MemView<any, any>, o: number): this {
     const r = p.#r ?? p;
-    this.#d = r.#m ? r._k() : r.#d;
+    this.#d = r.#w ? (r.#u.byteLength === 0 ? r._k() : r.#d) : r.#m ? r._k() : r.#d;
     this.#u = r.#u;
-    this.#u32 = r.#u32;
     this.#nb = r.#nb;
     this.#b = p.#b;
     this.#o = o;
     this.#ws = p.#ws;
     this.#m = p.#m;
+    this.#w = r.#w;
     this.#a = p as unknown as InternalStructView;
     this.#r = r;
     this.#e = p.#e;
@@ -1543,134 +1549,140 @@ class MemView<F extends FieldRecord = FieldRecord, D = StructDefLike<F>> {
         const r = this.#r ?? this;
         this.#d = d;
         this.#u = r.#u;
-        this.#u32 = r.#u32;
         this.#nb = r.#nb;
       }
       return d;
     }
-    const m = this.#m as any;
-    if (m && m.buffer !== this.#d.buffer) {
-      this.#d = m._d ?? new DataView(m.buffer);
-      this.#u = u8s(this.#d);
-      this.#u32 = _mkU32(this.#d);
-      this.#nb = _mkNb(this.#d);
+    const m = this.#m as (WasmMemoryLike & { _d?: DataView }) | null;
+    if (m) {
+      const b = m.buffer;
+      if (b !== this.#d.buffer || b.byteLength !== this.#d.byteLength) {
+        this.#d = m._d ?? new DataView(b);
+        this.#u = u8s(this.#d);
+        this.#nb = _mkNb(this.#d);
+      }
     }
     return this.#d;
   }
   /** @internal */
-  _rP(fo: number, end: number, d: PrimitiveDesc<any>): unknown {
-    if (end > this.#ws) return defVal(d, false);
+  _dv(): DataView {
     const r = this.#r ?? this;
-    return d._g(r.#m ? r._k() : r.#d, this.#o + fo);
+    return r.#m ? (r.#w && r.#u.byteLength ? r.#d : r._k()) : r.#d;
+  }
+  /** @internal */
+  _rP(fo: number, end: number, d: PrimitiveDesc<PrimitiveName>): unknown {
+    return end > this.#ws ? defVal(d, false) : d._g(this._dv(), this.#o + fo);
   }
   /** @internal */
   _rU32(fo: number, end: number): number {
-    if (end > this.#ws) return 0;
-    const r = this.#r ?? this;
-    const dv = r.#m ? r._k() : r.#d;
-    const pos = this.#o + fo;
-    const u32 = r.#u32;
-    return u32 && (pos & 3) === 0 ? u32[pos >>> 2]! : dv.getUint32(pos, true);
+    return end > this.#ws ? 0 : this._dv().getUint32(this.#o + fo, true);
   }
   /** @internal */
   _rI32(fo: number, end: number): number {
-    if (end > this.#ws) return 0;
-    const r = this.#r ?? this;
-    const dv = r.#m ? r._k() : r.#d;
-    const pos = this.#o + fo;
-    const u32 = r.#u32;
-    return u32 && (pos & 3) === 0 ? (u32[pos >>> 2]! | 0) : dv.getInt32(pos, true);
+    return end > this.#ws ? 0 : this._dv().getInt32(this.#o + fo, true);
   }
   /** @internal */
   _rU8(fo: number, end: number): number {
-    if (end > this.#ws) return 0;
-    const r = this.#r ?? this;
-    if (r.#m) r._k();
-    return r.#u[this.#o + fo]!;
+    return end > this.#ws ? 0 : this._dv().getUint8(this.#o + fo);
   }
   /** @internal */
   _rBool(fo: number, end: number): boolean {
-    if (end > this.#ws) return false;
-    const r = this.#r ?? this;
-    if (r.#m) r._k();
-    return r.#u[this.#o + fo]! !== 0;
+    return end > this.#ws ? false : this._dv().getUint8(this.#o + fo) !== 0;
   }
   /** @internal */
   _rF64(fo: number, end: number): number {
-    if (end > this.#ws) return 0;
-    const r = this.#r ?? this;
-    return (r.#m ? r._k() : r.#d).getFloat64(this.#o + fo, true);
+    return end > this.#ws ? 0 : this._dv().getFloat64(this.#o + fo, true);
+  }
+  /** @internal */
+  _rF32(fo: number, end: number): number {
+    return end > this.#ws ? 0 : this._dv().getFloat32(this.#o + fo, true);
   }
   /** @internal */
   _rSentU32(fo: number, end: number, nv: number): number | null {
     if (end > this.#ws) return null;
-    const r = this.#r ?? this;
-    const dv = r.#m ? r._k() : r.#d;
-    const pos = this.#o + fo;
-    const u32 = r.#u32;
-    const x = u32 && (pos & 3) === 0 ? u32[pos >>> 2]! : dv.getUint32(pos, true);
+    const x = this._dv().getUint32(this.#o + fo, true);
+    return x === nv ? null : x;
+  }
+  // Static read-only non-WASM fast readers (backing buffer cannot detach or reallocate).
+  /** @internal */
+  _sP(fo: number, end: number, d: PrimitiveDesc<PrimitiveName>): unknown {
+    return end > this.#ws ? defVal(d, false) : d._g(this.#d, this.#o + fo);
+  }
+  /** @internal */
+  _sU32(fo: number, end: number): number {
+    return end > this.#ws ? 0 : this.#d.getUint32(this.#o + fo, true);
+  }
+  /** @internal */
+  _sI32(fo: number, end: number): number {
+    return end > this.#ws ? 0 : this.#d.getInt32(this.#o + fo, true);
+  }
+  /** @internal */
+  _sU8(fo: number, end: number): number {
+    return end > this.#ws ? 0 : this.#u[this.#o + fo]!;
+  }
+  /** @internal */
+  _sBool(fo: number, end: number): boolean {
+    return end > this.#ws ? false : this.#u[this.#o + fo]! !== 0;
+  }
+  /** @internal */
+  _sF64(fo: number, end: number): number {
+    return end > this.#ws ? 0 : this.#d.getFloat64(this.#o + fo, true);
+  }
+  /** @internal */
+  _sF32(fo: number, end: number): number {
+    return end > this.#ws ? 0 : this.#d.getFloat32(this.#o + fo, true);
+  }
+  /** @internal */
+  _sSentU32(fo: number, end: number, nv: number): number | null {
+    if (end > this.#ws) return null;
+    const x = this.#d.getUint32(this.#o + fo, true);
     return x === nv ? null : x;
   }
   /** @internal */
   _rStrAt(pos: number, opt: boolean): string | null {
-    const r = this.#r ?? this;
-    const dv = r.#m ? r._k() : r.#d;
-    const u32 = r.#u32;
-    let off: number, n: number;
-    if (u32 && (pos & 3) === 0) {
-      const idx = pos >>> 2;
-      off = u32[idx]!;
-      n = u32[idx + 1]!;
-    } else {
-      off = dv.getUint32(pos, true);
+    const r = this.#r ?? this,
+      dv = this._dv(),
+      off = dv.getUint32(pos, true),
       n = dv.getUint32(pos + 4, true);
-    }
     if (!n) return opt ? (off ? '' : null) : '';
-    const p = this.#b + off;
-    const ts = r.#o, te = ts + r.#bl;
+    const p = this.#b + off,
+      ts = r.#o,
+      te = ts + r.#bl;
     if (p < this.#b || p + n > dv.byteLength || (p < te && p + n > ts) || (p < pos + 8 && p + n > pos)) oob();
     return utf8AtU(r.#u, r.#nb, p, n);
   }
   /** @internal */
   _rStr(fo: number, end: number, opt: boolean): string | null {
-    if (end > this.#ws) return opt ? null : '';
-    return this._rStrAt(this.#o + fo, opt);
+    return end > this.#ws ? (opt ? null : '') : this._rStrAt(this.#o + fo, opt);
   }
   /** @internal */
-  _rSliceAt(pos: number, desc: SliceDesc<any>): unknown {
-    const r = this.#r ?? this;
-    const dv = r.#m ? r._k() : r.#d;
-    const el = desc.element as FieldDesc;
-    const e = this.#e;
-    const sz = e ? wireSz(e, el) : el.size;
-    const u32 = r.#u32;
-    let off: number, n: number;
-    if (u32 && (pos & 3) === 0) {
-      const idx = pos >>> 2;
-      off = u32[idx]!;
-      n = u32[idx + 1]!;
-    } else {
-      off = dv.getUint32(pos, true);
-      n = dv.getUint32(pos + 4, true);
-    }
-    const p = n ? this.#b + off : this.#b;
-    const bl = n * sz;
-    const ts = r.#o, te = ts + r.#bl;
+  _rSliceAt(pos: number, desc: SliceDesc<FieldDesc>): unknown {
+    const r = this.#r ?? this,
+      dv = this._dv(),
+      el = desc.element as FieldDesc,
+      e = this.#e,
+      sz = e ? wireSz(e, el) : el.size,
+      off = dv.getUint32(pos, true),
+      n = dv.getUint32(pos + 4, true),
+      p = n ? this.#b + off : this.#b,
+      bl = n * sz,
+      ts = r.#o,
+      te = ts + r.#bl;
     if (n && (p < this.#b || p + bl > dv.byteLength || (p < te && p + bl > ts) || (p < pos + 8 && p + bl > pos))) oob();
     const ek = el.kind;
     if (ek === 'primitive') {
-      const ep = el as PrimitiveDesc<any>;
-      const tot = dv.byteOffset + p;
+      const ep = el as PrimitiveDesc<PrimitiveName>,
+        tot = dv.byteOffset + p;
       if (ep._C && ep.type !== 'bool' && tot % sz === 0) return new ep._C(dv.buffer, tot, n);
       const out = new Array(n);
       for (let i = 0; i < n; i++) out[i] = ep._g(dv, p + i * sz);
       return out;
     }
-    if (ek === 'struct') return StructArrayView._sub(el as StructDefLike<any>, dv, r.#u, p, n, this.#b, sz, this, r, e);
-    if (ek === 'union') return UnionArrayView._sub(el as UnionDefLike<any>, dv, r.#u, p, n, this.#b, sz, this, r, e);
+    if (ek === 'struct') return StructArrayView._sub(el as StructDefLike<FieldRecord>, dv, r.#u, p, n, this.#b, sz, r, r, e);
+    if (ek === 'union') return UnionArrayView._sub(el as UnionDefLike<UnionVariantRecord>, dv, r.#u, p, n, this.#b, sz, r, r, e);
     if (ek === 'str' || ek === 'optStr') {
-      const opt = ek === 'optStr';
-      const out = new Array(n);
+      const opt = ek === 'optStr',
+        out = new Array(n);
       for (let i = 0; i < n; i++) out[i] = this._rStrAt(p + i * 8, opt);
       return out;
     }
@@ -1679,58 +1691,50 @@ class MemView<F extends FieldRecord = FieldRecord, D = StructDefLike<F>> {
     return out;
   }
   /** @internal */
-  _rSlice(fo: number, end: number, desc: SliceDesc<any>): unknown {
-    if (end > this.#ws) return defVal(desc, false);
-    return this._rSliceAt(this.#o + fo, desc);
+  _rSlice(fo: number, end: number, desc: SliceDesc<FieldDesc>): unknown {
+    return end > this.#ws ? defVal(desc, false) : this._rSliceAt(this.#o + fo, desc);
   }
   /** @internal */
-  _rRef(fo: number, end: number, desc: RefDesc<any>): unknown {
+  _rRef(fo: number, end: number, desc: RefDesc<StructDefLike<FieldRecord> | UnionDefLike<UnionVariantRecord> | SelfRef>): unknown {
     if (end > this.#ws) return null;
-    const r = this.#r ?? this;
-    const dv = r.#m ? r._k() : r.#d;
-    const pos = this.#o + fo;
-    const u32 = r.#u32;
-    let off: number, pres: number;
-    if (u32 && (pos & 3) === 0) {
-      const idx = pos >>> 2;
-      off = u32[idx]!;
-      pres = u32[idx + 1]!;
-    } else {
-      off = dv.getUint32(pos, true);
+    const r = this.#r ?? this,
+      dv = this._dv(),
+      pos = this.#o + fo,
+      off = dv.getUint32(pos, true),
       pres = dv.getUint32(pos + 4, true);
-    }
     if (!pres) return null;
-    const el = desc.element as FieldDesc;
-    const e = this.#e;
-    const sz = e ? wireSz(e, el) : el.size;
-    const p = this.#b + off;
-    const ts = r.#o, te = ts + r.#bl;
-    const rst = (r as any).stride ?? (r.#ws || (r.#def as StructDefLike<any>).size);
-    const rsz = el === r.#def ? rst : sz;
-    const ovTbl = p < te && p + rsz > ts;
-    const okTbl = el === r.#def && p >= ts && p + rsz <= te && (p - ts) % rst === 0;
+    const el = desc.element as FieldDesc,
+      e = this.#e,
+      sz = e ? wireSz(e, el) : el.size,
+      p = this.#b + off,
+      ts = r.#o,
+      te = ts + r.#bl,
+      rst = r instanceof StructArrayView ? r.stride : (r.#ws || (r.#def as StructDefLike<FieldRecord>).size),
+      rsz = el === r.#def ? rst : sz,
+      ovTbl = p < te && p + rsz > ts,
+      okTbl = el === r.#def && p >= ts && p + rsz <= te && (p - ts) % rst === 0;
     if (p < this.#b || p + rsz > dv.byteLength || (ovTbl && !okTbl)) oob();
     if (el.kind === 'struct') {
       const ws = e ? (e.get(el._h)?.sz ?? (el === r.#def ? r.#ws : el.size)) : el.size;
-      return (el as StructDef<any>)._mk(dv, r.#u, this.#b, p, ws, this, r, e);
+      return (el as StructDef<FieldRecord>)._mk(dv, r.#u, this.#b, p, ws, r, r, e);
     }
     return readVal(this as unknown as InternalStructView, el, p, false);
   }
   /** @internal */
-  _rU(off: number, desc: UnionDefLike<any>): unknown {
-    const r = this.#r ?? this;
-    const dv = r.#m ? r._k() : r.#d;
-    const tag = r.#u[off]!;
-    const vr = desc.variantList[tag];
+  _rU(off: number, desc: UnionDefLike<UnionVariantRecord>): unknown {
+    const r = this.#r ?? this,
+      dv = this._dv(),
+      tag = r.#u[off]!,
+      vr = desc.variantList[tag];
     if (!vr) oob();
     if (vr.desc === null) return { tag: vr.name };
-    const vd = vr.desc;
-    const po = off + vr.payloadOffset;
-    const vk = vd.kind;
-    if (vk === 'primitive') return { tag: vr.name, value: (vd as PrimitiveDesc<any>)._g(dv, po) };
-    if (vk === 'struct') return { tag: vr.name, value: (vd as StructDef<any>)._mk(dv, r.#u, this.#b, po, vd.size, this, r, null) };
-    if (vk === 'union') return { tag: vr.name, value: this._rU(po, vd as UnionDefLike<any>) };
-    if (vk === 'slice') return { tag: vr.name, value: this._rSliceAt(po, vd as SliceDesc<any>) };
+    const vd = vr.desc,
+      po = off + vr.payloadOffset,
+      vk = vd.kind;
+    if (vk === 'primitive') return { tag: vr.name, value: (vd as PrimitiveDesc<PrimitiveName>)._g(dv, po) };
+    if (vk === 'struct') return { tag: vr.name, value: (vd as StructDef<FieldRecord>)._mk(dv, r.#u, this.#b, po, vd.size, r, r, null) };
+    if (vk === 'union') return { tag: vr.name, value: this._rU(po, vd as UnionDefLike<UnionVariantRecord>) };
+    if (vk === 'slice') return { tag: vr.name, value: this._rSliceAt(po, vd as SliceDesc<FieldDesc>) };
     if (vk === 'str' || vk === 'optStr') return { tag: vr.name, value: this._rStrAt(po, vk === 'optStr') };
     return { tag: vr.name, value: readVal(this as unknown as InternalStructView, vd, po, false) };
   }
@@ -1870,12 +1874,11 @@ class MemView<F extends FieldRecord = FieldRecord, D = StructDefLike<F>> {
     return readPlain(this as any);
   }
 }
-(MemView.prototype as any).compact = MemView.prototype._compact;
+Object.defineProperty(MemView.prototype, 'compact', hid(MemView.prototype._compact));
 
 export class StructViewBase<
   F extends FieldRecord = FieldRecord,
 > extends MemView<F> {
-  /** @internal */
   constructor(
     def: StructDefLike<F>,
     dv: DataView,
@@ -1891,13 +1894,16 @@ export class StructViewBase<
     super();
     if (u && parent && root) this._initSub(def, wireSize, wireSize, dv, u, base, off, parent, root, env ?? null);
     else this._init(def, wireSize, wireSize, dv, base, off, mem);
-    const ks = def._K,
-      gs = def._G;
-    for (let i = 0; i < ks.length; i++) Object.defineProperty(this, ks[i]!, gs[i]!);
   }
   /** Re-positions this flyweight cursor to row `index` (supports negative indices from the end). */
   seek(index: number): this {
-    if (this._a instanceof StructArrayView) return this._a.at(index, this as unknown as StructView<F>) as unknown as this;
+    const a = this._a;
+    if (a instanceof StructArrayView && a.def === this.def) {
+      if (index < 0) index += a.length;
+      if (index < 0 || index >= a.length) oob();
+      this._o = a._o + index * a.stride;
+      return this;
+    }
     const st = this._ws || this.def.size,
       o = this._b + index * st;
     if (o < 0 || o + st > this._k().byteLength) oob();
@@ -1923,9 +1929,12 @@ export class StructViewBase<
   declare toJSON: () => PlainStructValues<F>;
 }
 const kInspect = /* @__PURE__ */ Symbol.for('nodejs.util.inspect.custom');
-StructViewBase.prototype.at = StructViewBase.prototype.seek;
-(StructViewBase.prototype as any).set = StructViewBase.prototype._setF;
-(MemView.prototype as any)[kInspect] = StructViewBase.prototype.toObject = MemView.prototype.toJSON as any;
+Object.defineProperty(MemView.prototype, kInspect, hid(MemView.prototype.toJSON));
+Object.defineProperties(StructViewBase.prototype, {
+  at: hid(StructViewBase.prototype.seek),
+  set: hid(StructViewBase.prototype._setF),
+  toObject: hid(MemView.prototype.toJSON),
+});
 /** Methods available exclusively on mutable `MutStructView<F>` instances. */
 export interface MutStructMethods<F extends FieldRecord = FieldRecord> {
   /** Updates a single field in-place (accepts plain JS arrays/objects for `slice`, `fixedArray`, and nested structs). */
@@ -1952,9 +1961,10 @@ function normOpts(
     : { o: (b as any).byteOffset ?? 0, c: (b as any).count, b: (b as any).baseOffset, s: b.stride };
 }
 
-export function structView<F extends FieldRecord>(
+function _mkView<F extends FieldRecord>(
   def: StructDefLike<F>,
   source: BufferSourceInput,
+  ro: boolean,
   byteOffset: number | ViewOptions | StructDefLike<any> = 0,
   baseOffset?: number,
   wireStride?: number,
@@ -1963,10 +1973,21 @@ export function structView<F extends FieldRecord>(
     r = resolveSource(source, n.o),
     ws = n.s ?? (r.max < def.size ? r.max : def.size);
   if (r.o < 0 || r.max < ws) oob();
-  const V = (def as unknown as StructDef<F>)._V ?? StructViewBase,
+  const sd = def as unknown as StructDef<F>,
+    V = (ro && !r.m ? sd._Vs : sd._V) ?? StructViewBase,
     v = new V(def, r.d, n.b ?? r.o, r.o, r.m, ws) as StructView<F>;
   v._tl = r.o + Math.max(ws, r.max);
+  if (!ro) v._ro = false;
   return v;
+}
+export function structView<F extends FieldRecord>(
+  def: StructDefLike<F>,
+  source: BufferSourceInput,
+  byteOffset: number | ViewOptions | StructDefLike<any> = 0,
+  baseOffset?: number,
+  wireStride?: number,
+): StructView<F> {
+  return _mkView(def, source, true, byteOffset, baseOffset, wireStride);
 }
 /** Wraps a binary buffer in a mutable `MutStructView<F>` for in-place zero-copy writes. */
 export function mutStructView<F extends FieldRecord>(
@@ -1976,9 +1997,7 @@ export function mutStructView<F extends FieldRecord>(
   baseOffset?: number,
   wireStride?: number,
 ): MutStructView<F> {
-  const v = structView(def, source, byteOffset, baseOffset, wireStride);
-  v._ro = false;
-  return v as unknown as MutStructView<F>;
+  return _mkView(def, source, false, byteOffset, baseOffset, wireStride) as unknown as MutStructView<F>;
 }
 export class StructArrayView<
   F extends FieldRecord = FieldRecord,
@@ -2152,14 +2171,19 @@ export class StructArrayView<
       st = this.stride,
       fo = lay.offset,
       d = this._k(),
-      start = d.byteOffset + this._o + fo,
-      out = new desc._C!(n) as any;
+      start = d.byteOffset + this._o + fo;
     if (fo + desc.size <= this._ws) {
       if (desc.type !== 'bool' && (st === desc.size || n <= 1) && !(start % desc.align))
-        return new desc._C!(d.buffer, start, n) as any;
-      for (let i = 0, off = this._o + fo; i < n; i++, off += st) out[i] = desc._g(d, off);
+        return new desc._C!(d.buffer, start, n) as unknown as F[K] extends PrimitiveDesc<infer P> ? TypedArrayFor<P> : never;
+      const out = new desc._C!(n) as Float64Array | Float32Array | Uint32Array | Int32Array | Record<number, unknown>;
+      if ((desc as unknown) === f64) for (let i = 0, off = this._o + fo; i < n; i++, off += st) out[i] = d.getFloat64(off, true);
+      else if ((desc as unknown) === f32) for (let i = 0, off = this._o + fo; i < n; i++, off += st) out[i] = d.getFloat32(off, true);
+      else if ((desc as unknown) === u32) for (let i = 0, off = this._o + fo; i < n; i++, off += st) out[i] = d.getUint32(off, true);
+      else if ((desc as unknown) === i32) for (let i = 0, off = this._o + fo; i < n; i++, off += st) out[i] = d.getInt32(off, true);
+      else for (let i = 0, off = this._o + fo; i < n; i++, off += st) out[i] = desc._g(d, off);
+      return out as unknown as F[K] extends PrimitiveDesc<infer P> ? TypedArrayFor<P> : never;
     }
-    return out;
+    return new desc._C!(n) as unknown as F[K] extends PrimitiveDesc<infer P> ? TypedArrayFor<P> : never;
   }
 
   /** Materializes all rows into an array of plain JavaScript objects. */
@@ -2174,11 +2198,42 @@ export class StructArrayView<
     return (options?.flyweight === false ? this.map() : this)[Symbol.iterator]();
   }
   /** Zero-allocation flyweight iterator (`for (const row of view)`). Use `view.map(...)` or `view.toObjects()` when collecting rows. */
-  *[Symbol.iterator](): IterableIterator<V> {
-    for (let i = 0, c = this.cursor(0), b = this._o, st = this.stride, n = this.length; i < n; i++) {
-      c._o = b + i * st;
-      yield c;
+  [Symbol.iterator](): IterableIterator<V> {
+    return new StructArrayIter(this);
+  }
+}
+class StructArrayIter<F extends FieldRecord, V extends StructViewBase<F>> implements IterableIterator<V> {
+  private _c: V | undefined;
+  private _o: number;
+  private _e: number;
+  private _st: number;
+  private _r: IteratorYieldResult<V> | undefined;
+  constructor(arr: StructArrayView<F, V>) {
+    const n = arr.length;
+    if (n > 0) {
+      const c = arr.cursor(0),
+        o = arr._o,
+        st = arr.stride;
+      this._c = c;
+      this._o = o;
+      this._e = o + n * st;
+      this._st = st;
+      this._r = { value: c, done: false };
+    } else {
+      this._o = 0;
+      this._e = 0;
+      this._st = 0;
     }
+  }
+  [Symbol.iterator](): this { return this; }
+  next(): IteratorResult<V> {
+    const o = this._o;
+    if (o < this._e) {
+      this._c!._o = o;
+      this._o = o + this._st;
+      return this._r!;
+    }
+    return { value: undefined, done: true };
   }
 }
 StructArrayView.prototype.slice = StructArrayView.prototype.subarray;
@@ -2363,8 +2418,21 @@ export class UnionArrayView<
   declare toObjects: () => PlainUnionValue<V, SelfF>[];
   /** Serializes this union array view to a plain array for `JSON.stringify()`. */
   declare toJSON: () => PlainUnionValue<V, SelfF>[];
-  *[Symbol.iterator](): IterableIterator<U> {
-    for (let i = 0; i < this.length; i++) yield this.at(i);
+  [Symbol.iterator](): IterableIterator<U> {
+    return new UnionArrayIter(this);
+  }
+}
+class UnionArrayIter<V extends UnionVariantRecord, SelfF extends FieldRecord, U> implements IterableIterator<U> {
+  private _i = 0;
+  private _n: number;
+  private _a: UnionArrayView<V, SelfF, U>;
+  constructor(arr: UnionArrayView<V, SelfF, U>) {
+    this._a = arr;
+    this._n = arr.length;
+  }
+  [Symbol.iterator](): this { return this; }
+  next(): IteratorResult<U> {
+    return this._i < this._n ? { value: this._a.at(this._i++), done: false } : { value: undefined, done: true };
   }
 }
 UnionArrayView.prototype.slice = UnionArrayView.prototype.subarray;
@@ -2530,9 +2598,9 @@ export class WasmArena {
     init?: Partial<StructInput<F>>,
   ): MutStructView<F> {
     const p = this._alloc(def.size, def.align, true),
-      v = new StructViewBase(def, this._d, p, p, this) as MutStructView<F>;
+      v = new ((def as unknown as StructDef<F>)._V ?? StructViewBase)(def, this._d, p, p, this) as MutStructView<F>;
     v._ro = false;
-    initNulls(def, this._d, p);
+    initNulls(def, this._d, p, 1);
     return init !== undefined ? v.set(init) : v;
   }
   placeBytes<F extends FieldRecord = FieldRecord>(
@@ -2628,11 +2696,11 @@ export class StructDef<F extends FieldRecord = FieldRecord>
   /** @internal */
   declare readonly _K: readonly string[];
   /** @internal */
-  declare readonly _G: readonly PropertyDescriptor[];
-  /** @internal */
   declare readonly _h: number;
   /** @internal */
   declare readonly _V: typeof StructViewBase<F>;
+  /** @internal */
+  declare readonly _Vs: typeof StructViewBase<F>;
   /** @internal */
   _D?: (StructDefLike | UnionDefLike)[];
   constructor(name: string, schemaOrBuilder: F | ((self: SelfRef) => F)) {
@@ -2646,7 +2714,8 @@ export class StructDef<F extends FieldRecord = FieldRecord>
       fvr = false;
     const fObj: Record<string, FieldLayout> = {},
       ks: string[] = [],
-      gs: PropertyDescriptor[] = [];
+      V = class extends StructViewBase<F> {},
+      Vs = class extends StructViewBase<F> {};
     for (const [k, d] of Object.entries(schema)) {
       const a = d.align;
       maxA = Math.max(maxA, a);
@@ -2662,49 +2731,64 @@ export class StructDef<F extends FieldRecord = FieldRecord>
       if (dm._fvs !== undefined && dm._fvs >= 0 && firstVs < 0) firstVs = fo + dm._fvs;
       const end = fo + d.size;
       ks.push(k);
-      let get: (this: StructViewBase<F>) => unknown;
+      let get: (this: StructViewBase<F>) => unknown,
+        getS: (this: StructViewBase<F>) => unknown;
       if (dk === 'primitive') {
-        if (d === (u32 as unknown)) get = function (this: StructViewBase<F>) { return this._rU32(fo, end); };
-        else if (d === (i32 as unknown)) get = function (this: StructViewBase<F>) { return this._rI32(fo, end); };
-        else if (d === (u8 as unknown)) get = function (this: StructViewBase<F>) { return this._rU8(fo, end); };
-        else if (d === (bool as unknown)) get = function (this: StructViewBase<F>) { return this._rBool(fo, end); };
-        else if (d === (f64 as unknown)) get = function (this: StructViewBase<F>) { return this._rF64(fo, end); };
-        else if ((d as any)._sp === u32) {
-          const nv = (d as any)._null as number;
+        if (d === (u32 as unknown)) {
+          get = function (this: StructViewBase<F>) { return this._rU32(fo, end); };
+          getS = function (this: StructViewBase<F>) { return this._sU32(fo, end); };
+        } else if (d === (i32 as unknown)) {
+          get = function (this: StructViewBase<F>) { return this._rI32(fo, end); };
+          getS = function (this: StructViewBase<F>) { return this._sI32(fo, end); };
+        } else if (d === (u8 as unknown)) {
+          get = function (this: StructViewBase<F>) { return this._rU8(fo, end); };
+          getS = function (this: StructViewBase<F>) { return this._sU8(fo, end); };
+        } else if (d === (bool as unknown)) {
+          get = function (this: StructViewBase<F>) { return this._rBool(fo, end); };
+          getS = function (this: StructViewBase<F>) { return this._sBool(fo, end); };
+        } else if (d === (f64 as unknown)) {
+          get = function (this: StructViewBase<F>) { return this._rF64(fo, end); };
+          getS = function (this: StructViewBase<F>) { return this._sF64(fo, end); };
+        } else if (d === (f32 as unknown)) {
+          get = function (this: StructViewBase<F>) { return this._rF32(fo, end); };
+          getS = function (this: StructViewBase<F>) { return this._sF32(fo, end); };
+        } else if ('_sp' in d && d._sp === u32 && '_null' in d && typeof d._null === 'number') {
+          const nv = d._null;
           get = function (this: StructViewBase<F>) { return this._rSentU32(fo, end, nv); };
+          getS = function (this: StructViewBase<F>) { return this._sSentU32(fo, end, nv); };
         } else {
-          get = function (this: StructViewBase<F>) { return this._rP(fo, end, d as PrimitiveDesc<any>); };
+          get = function (this: StructViewBase<F>) { return this._rP(fo, end, d as PrimitiveDesc<PrimitiveName>); };
+          getS = function (this: StructViewBase<F>) { return this._sP(fo, end, d as PrimitiveDesc<PrimitiveName>); };
         }
-      } else if (dk === 'str') {
-        get = function (this: StructViewBase<F>) { return this._rStr(fo, end, false); };
-      } else if (dk === 'optStr') {
-        get = function (this: StructViewBase<F>) { return this._rStr(fo, end, true); };
+      } else if (dk === 'str' || dk === 'optStr') {
+        const opt = dk === 'optStr';
+        get = getS = function (this: StructViewBase<F>) { return this._rStr(fo, end, opt); };
       } else if (dk === 'slice') {
-        get = function (this: StructViewBase<F>) { return this._rSlice(fo, end, d as SliceDesc<any>); };
+        get = getS = function (this: StructViewBase<F>) { return this._rSlice(fo, end, d as SliceDesc<FieldDesc>); };
       } else if (dk === 'ref') {
-        get = function (this: StructViewBase<F>) { return this._rRef(fo, end, d as RefDesc<any>); };
+        get = getS = function (this: StructViewBase<F>) { return this._rRef(fo, end, d as RefDesc<StructDefLike<FieldRecord> | UnionDefLike<UnionVariantRecord> | SelfRef>); };
       } else if (dk === 'union') {
-        get = function (this: StructViewBase<F>) { return this._rUnionF(fo, end, d as UnionDefLike<any>); };
+        get = getS = function (this: StructViewBase<F>) { return this._rUnionF(fo, end, d as UnionDefLike<UnionVariantRecord>); };
       } else {
-        get = function (this: StructViewBase<F>) {
+        get = getS = function (this: StructViewBase<F>) {
           const fEnd = fo + wireSz(this._e, d);
           return fEnd > this._ws ? defVal(d, false) : readVal(this, d, this._o + fo, false);
         };
       }
-      gs.push({
+      Object.defineProperty(V.prototype, k, {
         enumerable: true,
         configurable: true,
         get,
         set(this: StructViewBase<F>, v: unknown) {
           this._chkMut();
-          if (end > this._ws) upgradeView(this as any);
-          writeVal(this as any, d, v, this._b, this._o + fo);
+          if (end > this._ws) upgradeView(this as unknown as InternalStructView);
+          writeVal(this as unknown as InternalStructView, d, v, this._b, this._o + fo);
         },
       });
+      Object.defineProperty(Vs.prototype, k, { enumerable: true, configurable: true, get: getS, set: roErr });
     }
     const sz = al(off, maxA);
     const rustType = name || 'AnonStruct';
-    const V = class extends StructViewBase<F> {};
     Object.assign(this, {
       kind: 'struct',
       name,
@@ -2719,17 +2803,18 @@ export class StructDef<F extends FieldRecord = FieldRecord>
       _fvs: firstVs,
       _fvr: fvr,
       _K: ks,
-      _G: gs,
       _h: typeHash(rustType),
       _V: V,
+      _Vs: Vs,
     });
   }
   /** @internal */
   _mk(
     dv: DataView, u: Uint8Array, base: number, off: number, ws: number,
-    parent: MemView<any, any>, root: MemView<any, any>, env: WireEnv | null,
+    parent: MemView<FieldRecord, unknown>, root: MemView<FieldRecord, unknown>, env: WireEnv | null,
   ): StructView<F> {
-    return new this._V(this, dv, base, off, null, ws, u, parent, root, env) as StructView<F>;
+    const V = root._ro && !root._m ? this._Vs : this._V;
+    return new V(this, dv, base, off, null, ws, u, parent, root, env) as StructView<F>;
   }
   /** @internal */
   _allDefs(): (StructDefLike | UnionDefLike)[] {
@@ -3137,7 +3222,7 @@ const _dtf = {
     if (!(x instanceof MemView)) return null;
     const n = x.def.name || 'Struct';
     if ('length' in x) return ['span', {}, `${n}[${(x as unknown as { length: number }).length}] (${x.usedByteLength} B)`];
-    const ks = Object.keys(x),
+    const ks = x instanceof StructViewBase ? x.def._K : Object.keys(x),
       rec = x as unknown as Record<string, unknown>;
     return ['span', {}, `${n} { ${ks.slice(0, 4).map((k) => `${k}: ${_fvStr(rec[k])}`).join(', ')}${ks.length > 4 ? ', ...' : ''} }`];
   },

@@ -1,6 +1,6 @@
 {
   "name": "capnstruct",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "description": "Zero-Copy #[repr(C)] Structs for Web Workers, SharedArrayBuffer & WebAssembly - the missing shared-memory struct layer between JS, Workers, and Rust/Go WASM",
   "license": "MIT",
   "homepage": "https://capnstruct.teamchong.net",
@@ -54,7 +54,8 @@
     "bench": "node --import ./dist/index.js test/bench.js",
     "size": "node scripts/check-size.mjs",
     "docs:dev": "pnpm --filter capnstruct-docs dev",
-    "docs:build": "pnpm run build && pnpm --filter capnstruct-docs build"
+    "docs:build": "pnpm run build && pnpm --filter capnstruct-docs build",
+    "docs:deploy": "pnpm run docs:build && npx wrangler deploy --config docs/wrangler.jsonc"
   },
   "devDependencies": {
     "@types/node": "^22.12.0",

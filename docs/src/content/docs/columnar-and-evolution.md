@@ -104,3 +104,10 @@ import { isUnknownVariant } from 'capnstruct';
 const envelope = PointV2.packEnvelope({ x: 1.5, y: 2.5, z: 3.5, label: 'v2', flags: [1, 2] });
 const v1View = PointV1.viewEnvelope(envelope); // reads x=1.5, y=2.5 safely from v2 envelope
 ```
+
+```rust
+// Zero-unsafe Rust decoding of the exact same CS01 envelope (#![forbid(unsafe_code)])
+let table = PointV1::parse_envelope(&envelope)?;
+let v1 = PointV1::reader(&envelope, &table)?;
+assert_eq!((v1.x()?, v1.y()?), (1.5, 2.5));
+```

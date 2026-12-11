@@ -9,11 +9,11 @@ description: "Install capnstruct, define #[repr(C)] schemas, pack binary buffers
 npm install capnstruct
 ```
 
-`capnstruct` ships native ES modules + TypeScript declarations (`11.7 KiB` core / `16.6 KiB` full runtime minified + gzipped, 0 dependencies) and runs in Node.js, Cloudflare Workers, Bun, Deno, and browsers.
+`capnstruct` ships native ES modules + TypeScript declarations (`12.0 KiB` core / `17.0 KiB` full runtime minified + gzipped, 0 dependencies) and runs in Node.js, Cloudflare Workers, Bun, Deno, and browsers.
 
 ## 3-Line Hello World (Two-Call Mental Model)
 
-You only need two calls to start: `struct(...)` to declare a schema, and `.inWasm(...)` / `.shared(...)` / `.from(...)` to allocate or wrap 100,000 live `#[repr(C)]` structs inside `WebAssembly.Memory` or `SharedArrayBuffer` with zero copying:
+You only need two calls to start: `struct(...)` to declare a schema, and `.pack(...)` / `.array(...)` (pure TS binary buffers), `.shared(...)` (`SharedArrayBuffer`), or `.inWasm(...)` (`WebAssembly.Memory`) to wrap 100,000 live `#[repr(C)]` structs with zero copying:
 
 ```ts
 import { struct, u32, f32, u16, str, slice, ref } from 'capnstruct';
@@ -65,29 +65,38 @@ console.log(SpdSample.offsetOf('val')); // 8
 | `scaled(prim, factor, { null? })`                     | `prim.size`   | `prim.align` | `number` (or `number \| null`)                   | Same as `prim` (stores `Math.round(val * factor)`) |
 | `fixedArray(el, N)`                                   | `N * el.size` | `el.align`   | `TypedArray` (primitives) or `StructArrayView`   | `[T; N]`                                           |
 | `str`                                                 | 8 B inline    | 4 B          | `string` (UTF-8 in tail arena)                   | `CapnStr { off: u32, len: u32 }`                   |
+| `optStr` / `nullable('str')`                         | 8 B inline   | 4 B        | `string \| null` (zero-overhead optional UTF-8)     | `CapnOptStr { off: u32, len: u32 }` (`{0,0}` = null) |
 | `slice(el)` / `slice(() => el)`                       | 8 B inline    | 4 B          | `TypedArray` / `StructArrayView`                 | `CapnSlice<T> { off: u32, len: u32 }`              |
 | `ref(Struct)` / `ref(() => Struct)`                   | 8 B inline    | 4 B          | `StructView<F> \| null` (supports circular refs) | `CapnRef<T> { off: u32, present: u32 }`            |
 | `StructDef`                                           | `def.size`    | `def.align`  | `StructView<F>` (nested struct)                  | Nested `#[repr(C)]` struct                         |
+| `defineUnion(name, variants)`                        | `1+` B       | `maxAlign` | `{ tag: K } \| { tag: K, value: V }`                | `#[repr(u8)]` (unit) or `#[repr(C, u8)]` (payload) |
 
-Use `SpdSample.from(input)` to pack an array of plain JS objects OR wrap any `Uint8Array`, `ArrayBuffer`, `SharedArrayBuffer`, `DataView`, or `WebAssembly.Memory` without copying (or use `SpdSample.shared(rowsOrCount)` for zero-copy Web Worker `SharedArrayBuffer` state):
+---
+
+## 2. Pack, Read & Update Buffers (Read-Only by Default)
+
+Binary read APIs (`Schema.view()`, `Schema.array()`, `Schema.viewEnvelope()`) return **read-only zero-copy views** (`view.readonly === true`) over any `Uint8Array`, `ArrayBuffer`, `SharedArrayBuffer`, `DataView`, or `WebAssembly.Memory`. Use `produce(view, draft => ...)` for safe immutable updates, or `Schema.mutArray()` / `Schema.shared()` / `Schema.inWasm()` / `Schema.from(rows)` for explicit in-place mutation:
 
 ```ts
-// 1. Pack plain JS objects into a live StructArrayView (or call SpdSample.pack(rows) for raw Uint8Array)
-const samples = SpdSample.from([
+import { produce } from 'capnstruct';
+
+// 1. Pack plain JS objects into an 8-byte-aligned Uint8Array
+const wireBytes: Uint8Array = SpdSample.pack([
   { t: 100, val: 42.5, id: 1 },
   { t: 200, val: 99.0, id: 2 },
 ]);
 
-// 2. Send samples.bytes over WebSocket/RPC/Worker and wrap back in O(1) with zero copying
-const received = SpdSample.from(samples.bytes);
-console.log(received.length); // 2
-// Random access with normal JS property syntax
-const first = samples.at(0);
+// 2. Wrap wireBytes in O(1) with zero copying (read-only by default: received.readonly === true)
+const received = SpdSample.array(wireBytes);
+const first = received.at(0);
 console.log(first.t, first.val, first.id); // 100, 42.5, 1
+console.log(first.toObject());             // { t: 100, val: 42.5, id: 1 }
+console.log(JSON.stringify(first));        // '{"t":100,"val":42.5,"id":1}'
 
-// Supports object spread, destructuring, Object.keys, and JSON.stringify
-console.log({ ...first });          // { t: 100, val: 42.5, id: 1 }
-console.log(JSON.stringify(first)); // '{"t":100,"val":42.5,"id":1}'
+// 3. Safe immutable update (wireBytes is untouched) vs explicit in-place mutation
+const updated = produce(received, (draft) => { draft[0].val = 50.0; });
+const mutSamples = SpdSample.mutArray(wireBytes.slice());
+mutSamples.at(0).val = 50.0;
 ```
 
 ---

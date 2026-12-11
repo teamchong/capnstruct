@@ -1,17 +1,18 @@
 ---
-title: "Zero-Copy #[repr(C)] Structs for Web Workers, SharedArrayBuffer & WebAssembly"
-description: "The missing shared-memory #[repr(C)] struct layer between TypeScript, Web Workers, SharedArrayBuffer, and Rust/Go WebAssembly."
+title: "Zero-Copy Binary & #[repr(C)] Structs for TypeScript, Edge Storage, Workers & WASM"
+description: "Plain TypeScript schemas compiled to zero-copy binary buffers and C #[repr(C)] layouts for Edge/SQLite/WebSocket storage, Web Workers, and Rust/Go WebAssembly."
+tableOfContents: false
 ---
 
 import LivePlayground from '../../components/LivePlayground.astro';
 
-`capnstruct` is the missing shared-memory struct layer between JavaScript, Web Workers, and Rust/Go WebAssembly — compiling declarative TypeScript schemas into **C / Rust `#[repr(C)]` memory layouts** with a relative-offset tail arena for variable-length strings (`str`), slices (`slice(T)`), and cyclic pointers (`ref('Node')`).
+**`capnstruct` is optimized for one specific tradeoff:** instead of 10-language C++/Java IDL compilers (`flatc`, `capnp`), it compiles plain TypeScript schemas directly into **zero-copy `Uint8Array` and C `#[repr(C)]` binary layouts** with a relative-offset tail arena for strings (`str`), slices (`slice(T)`), tagged unions, and cyclic graphs (`ref(self)`). Use it in **pure TypeScript** (Edge SQLite / R2 / KV blobs, WebSockets, IndexedDB/OPFS shards with `3-5x` smaller wire size and `30x` faster lazy filter scans than `JSON.parse`), across **Web Workers** (`SharedArrayBuffer`), or inside **Rust / Go / TinyGo `WebAssembly.Memory`** (`0` FFI copies).
 
 <div class="cs-badge-row">
-  <span class="cs-pill"><strong>0 FFI / IPC Copies</strong> (`Schema.inWasm()` &amp; `SharedArrayBuffer` Workers)</span>
-  <span class="cs-pill"><strong>Safe Rust `#[repr(C)]`</strong> (`.as_str(arena)`, `.as_slice(arena)`, `.as_ref(arena)`)</span>
-  <span class="cs-pill"><strong>Cyclic Graphs</strong> (`ref('Flight')` &amp; `slice(Waypoint)`)</span>
-  <span class="cs-pill"><strong>11.7 KiB</strong> Core (<strong>16.6 KiB</strong> w/ <code>produce()</code>) + Rust <code>#[repr(C)]</code> &amp; Go / TinyGo WASM Codegen</span>
+  <span class="cs-pill"><strong>Pure TS Edge &amp; Storage</strong> (SQLite / R2 / WebSocket / OPFS binary buffers, 0 C++ IDL)</span>
+  <span class="cs-pill"><strong>0 FFI / IPC Copies</strong> (<code>Schema.inWasm()</code> &amp; <code>SharedArrayBuffer</code> Workers)</span>
+  <span class="cs-pill"><strong>Safe <code>produce()</code> + <code>mutArray</code></strong> (Read-only defaults, in-place mutation &amp; cyclic <code>ref()</code>)</span>
+  <span class="cs-pill"><strong>12.0 KiB</strong> Core (<strong>17.0 KiB</strong> full) + <code>#![forbid(unsafe_code)]</code> Rust &amp; Go/TinyGo WASM</span>
 </div>
 
 <LivePlayground />
@@ -21,6 +22,7 @@ import LivePlayground from '../../components/LivePlayground.astro';
 | **[Getting Started](/getting-started/)**                               | `npm install capnstruct`, field descriptors (`u8`..`f64`, `str`, `slice`, `ref`), `.inWasm()` / `.shared()`, and `0`-allocation flyweight iteration    |
 | **[Use Cases &amp; Recipes](/pain-points/)**                           | Copy-pasteable recipes for Web Worker `SharedArrayBuffer`s, Rust WASM `Schema.inWasm()`, 100k-row virtual tables, and cyclic graphs                    |
 | **[Design &amp; Tradeoffs](/why-capnstruct/)**                         | Full Node V8 / Bun JSC / Rust `-O3` / Go / TinyGo benchmark suite, Apache Arrow &amp; FlatBuffers comparison, and when plain JS objects win            |
+| **[vs. FlatBuffers, Cap'n Proto &amp; Arrow](/vs-flatbuffers-capnproto/)** | Measured head-to-head benchmarks (`10k` mixed records), wire &amp; gzip bundle sizes, call-site ergonomics, and when to pick each format |
 | **[Immutable `produce()`, Live Mutation &amp; Tail Arena](/mutation-and-growth/)** | Read-only default views, Immer-style `produce()`, explicit `mutView`/`mutArray` in-place mutation, `.compact()`, and `.push()` / `.pop()` |
 | **[Columnar Views &amp; Schema Evolution](/columnar-and-evolution/)**  | Zero-copy `TypedArray` column extraction (`.column()`) for WebGL / Apache Arrow and Cap'n-style forward/backward wire stride evolution                 |
 | **[WASM, Rust `#[repr(C)]` &amp; Go/TinyGo](/wasm-and-rust/)**         | `Schema.inWasm()`, `WasmArena` `memory.grow()` auto-rebinding, safe `.as_str()`/`.as_slice()`/`.as_ref()`, and `toRustReprC()` / `toGoStruct()` codegen |
